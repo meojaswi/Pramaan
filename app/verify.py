@@ -3,9 +3,9 @@
 import re, unicodedata
 from rapidfuzz import fuzz
 import logging
-import re
 import sys
 from pathlib import Path
+import time
 
 from groq import Groq
 from pydantic import ValidationError
@@ -14,13 +14,17 @@ from app.config import settings
 from app.schemas import Evidence, SampleVerdict
 from app.tools.reader import fetch_text
 from app.tools.search import search
+from app.retry import with_backoff
+
+from app.calllog import log_call
 
 log = logging.getLogger(__name__)
 
 PROMPT = (Path(__file__).parent / "prompts" / "verify.md").read_text(encoding="utf-8")
-MAX_EVIDENCE_CHARS = 1500
+MAX_EVIDENCE_CHARS = 1000
 MIN_SNIPPET_CHARS = 300          # shorter snippets get the full page via the reader
-client = Groq(api_key=settings.groq_api_key)
+
+client = Groq(api_key=settings.groq_api_key,max_retries=0)
 
 _DASHES = dict.fromkeys(map(ord, "‐‑‒–—―−"), "-")
 _QUOTES = {ord(c): "'" for c in "‘’‚‛′"} | {ord(c): '"' for c in "“”„‟″"}
@@ -63,20 +67,6 @@ def _norm(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip().lower()
 
 
-def find_snippet(snippet: str, evidence: list[Evidence]) -> Evidence | None:
-    """The evidence item that really contains this snippet, or None."""
-    s = _norm(snippet)
-    if not s or not evidence:
-        return None
-    for e in evidence:                                  # exact, in any item
-        if s in _norm(e.text):
-            return e
-    best = max(evidence, key=lambda e: fuzz.partial_ratio(s, _norm(e.text)))
-    score = fuzz.partial_ratio(s, _norm(best.text))
-    log.info("Fuzzy best %s score %.0f for snippet %r", best.id, score, snippet[:80])
-    return best if score >= 90 else None
-
-
 def check_citations(v: SampleVerdict, evidence: list[Evidence]) -> SampleVerdict:
     """Keep only citations whose snippet is really in the evidence; fix wrong ids."""
     valid = []
@@ -94,22 +84,30 @@ def check_citations(v: SampleVerdict, evidence: list[Evidence]) -> SampleVerdict
 
 def ask_llm(prompt: str) -> SampleVerdict:
     for attempt in range(2):     # one retry if the output doesn't fit the schema
-        resp = client.chat.completions.create(
-            model=settings.verify_model,
-            messages=[{"role": "user", "content": prompt}],
-            temperature=0.3,     # samples in step 10 will use 0.5 to 0.8
-            response_format={
-                "type": "json_schema",
-                "json_schema": {"name": "sample_verdict",
-                                "schema": SampleVerdict.model_json_schema()},
-            },
-        )
+        started = time.perf_counter()
+        try:
+            resp = with_backoff(
+                client.chat.completions.create,
+                model=settings.verify_model,
+                messages=[{"role": "user", "content": prompt}],
+                temperature=0.3,
+                response_format={
+                    "type": "json_schema",
+                    "json_schema": {"name": "sample_verdict",
+                                    "schema": SampleVerdict.model_json_schema()},
+                },
+            )
+        except Exception as err:
+            log_call("llm", settings.verify_model, started, type(err).__name__)
+            raise
+        log_call("llm", settings.verify_model, started, "ok",
+                 tokens_in=resp.usage.prompt_tokens,
+                 tokens_out=resp.usage.completion_tokens)
         try:
             return SampleVerdict.model_validate_json(resp.choices[0].message.content)
         except ValidationError as err:
             log.warning("Output did not match schema (attempt %d): %s", attempt + 1, err)
     raise RuntimeError("LLM output did not match the schema twice")
-
 
 def verify_claim_once(claim: str) -> tuple[SampleVerdict, list[Evidence]]:
     evidence = build_evidence(claim)

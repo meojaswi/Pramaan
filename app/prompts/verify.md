@@ -22,3 +22,5 @@ Rules:
   (one sentence or less) word for word from that item's text.
 - A SUPPORTED or REFUTED verdict without a citation is invalid.
 - Write the reasoning in one to three sentences.
+- Each snippet must be ONE continuous quote copied exactly. Never use "..." to join
+  parts; cite two separate snippets instead.

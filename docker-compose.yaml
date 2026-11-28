@@ -1,0 +1,149 @@
+# Fact checker: full v1 stack.
+# Start only what you need while building:
+#   step 2:  docker compose up -d searxng
+#   step 12: docker compose up -d postgres
+#   step 14: docker compose up -d kafka kafka-init
+#   all:     docker compose up --build
+#   scale:   docker compose up -d --scale worker=2   (on Groq free tier, 1 worker per model)
+
+x-app: &app
+  build: .
+  image: factchecker-app
+  env_file: .env
+  environment:
+    DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    SEARXNG_URL: http://searxng:8080
+  restart: unless-stopped
+
+services:
+  # ---------- infrastructure ----------
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - "5432:5432"            # for psql / DB tools on your laptop
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  kafka:
+    image: apache/kafka:3.9.0   # KRaft mode, no ZooKeeper
+    ports:
+      - "29092:29092"          # from your laptop: localhost:29092
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093,EXTERNAL://0.0.0.0:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    volumes:
+      - kafkadata:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+    restart: unless-stopped
+
+  kafka-init:                  # one-shot: creates the topics, then exits
+    image: apache/kafka:3.9.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        T=/opt/kafka/bin/kafka-topics.sh
+        $$T --bootstrap-server kafka:9092 --create --if-not-exists --topic articles       --partitions 12 --replication-factor 1
+        $$T --bootstrap-server kafka:9092 --create --if-not-exists --topic articles.retry --partitions 12 --replication-factor 1
+        $$T --bootstrap-server kafka:9092 --create --if-not-exists --topic articles.dlq   --partitions 1  --replication-factor 1
+        $$T --bootstrap-server kafka:9092 --list
+    restart: "no"
+
+  searxng:                     # free search fallback + bulk evaluation
+    image: searxng/searxng:latest   # pin a dated tag once it works
+    ports:
+      - "8888:8080"            # from your laptop: http://localhost:8888
+    environment:
+      SEARXNG_BASE_URL: http://localhost:8888/
+      SEARXNG_SECRET: ${SEARXNG_SECRET}
+    volumes:
+      - ./searxng:/etc/searxng
+    restart: unless-stopped
+
+  # ---------- application ----------
+  migrate:                     # one-shot: creates/updates tables 
+    <<: *app
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:                         # step 13: POST /articles, GET /articles/{id}
+    <<: *app
+    command: ["uvicorn", "app.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "8000:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  relay:                       # step 14: outbox -> Kafka
+    <<: *app
+    command: ["python", "-m", "app.relay"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
+
+  worker:                      # step 15: one article at a time
+    <<: *app
+    command: ["python", "-m", "app.worker"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
+      searxng:
+        condition: service_started
+
+  ui:                          # steps 19-20: submit, report, review queue
+    <<: *app
+    command: ["streamlit", "run", "app/ui/main.py", "--server.address", "0.0.0.0", "--server.port", "8501"]
+    environment:
+      API_URL: http://api:8000
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    ports:
+      - "8501:8501"            # http://localhost:8501
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  kafkadata:

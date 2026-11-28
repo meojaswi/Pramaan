@@ -3,7 +3,7 @@ from dataclasses import dataclass
 
 from dotenv import load_dotenv
 
-load_dotenv()  # reads .env from the folder you run from; real env vars win
+load_dotenv()
 
 
 def _required(name: str) -> str:
@@ -20,6 +20,7 @@ class Settings:
     groq_model: str
     search_backend:str
     searxng_url:str
+    verify_model:str
 
 
 settings = Settings(
@@ -28,4 +29,5 @@ settings = Settings(
     groq_model=os.getenv("GROQ_MODEL", "openai/gpt-oss-20b"),
     search_backend=os.getenv("SEARCH_BACKEND", "tavily"),
     searxng_url=os.getenv("SEARXNG_URL", "http://localhost:8888"),
+    verify_model=os.getenv("VERIFY_MODEL","openai/gpt-oss-120b"),
 )

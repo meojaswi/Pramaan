@@ -41,3 +41,5 @@ Rules:
   established.
 - Each snippet must be ONE continuous quote copied exactly. Never use "..." to join
   parts; cite two separate snippets instead.
+- SUPPORTED needs evidence for EVERY part of the claim. If one part has no cited
+  evidence, the verdict is UNVERIFIABLE.

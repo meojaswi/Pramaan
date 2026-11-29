@@ -1,0 +1,154 @@
+"""agent loop. The LLM chooses searches and pages; Prompt 2 then judges the evidence."""
+import json
+import logging
+import sys
+import time
+from pathlib import Path
+import httpx
+
+from groq import Groq
+
+from app.calllog import log_call
+from app.config import settings
+from app.retry import with_backoff
+from app.schemas import Evidence, SampleVerdict
+from app.tools.reader import fetch_text
+from app.tools.search import search
+from app.verify import PROMPT, ask_llm, check_citations, format_evidence
+
+log = logging.getLogger(__name__)
+client = Groq(api_key=settings.groq_api_key, max_retries=0)
+
+MAX_ROUNDS = 3        # model turns that may call tools
+MAX_EVIDENCE = 8      # keeps the final prompt under Groq's 8K tokens per minute
+MAX_CHARS = 1500
+
+
+SYSTEM = (Path(__file__).parent / "prompts" / "research.md").read_text(encoding="utf-8")
+
+TOOLS = [
+    {"type": "function", "function": {
+        "name": "web_search",
+        "description": "Search the web. Returns up to 5 results, each with an evidence id, title, URL and snippet.",
+        "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}},
+    {"type": "function", "function": {
+        "name": "read_page",
+        "description": "Read the main text of a URL from an earlier search result.",
+        "parameters": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}}},
+    {"type": "function", "function": {
+        "name": "wikipedia_summary",
+        "description": "Get the opening summary of an English Wikipedia article by its exact title.",
+        "parameters": {"type": "object", "properties": {"title": {"type": "string"}}, "required": ["title"]}}},
+]
+
+
+class Agent:
+    def __init__(self) -> None:
+        self.evidence: list[Evidence] = []
+        self.trace: list[str] = []
+
+    def _add(self, url: str, title: str, text: str) -> str:
+        """Store text as evidence (one item per URL) and return its id."""
+        text = text[:MAX_CHARS]
+        for e in self.evidence:
+            if e.url == url:
+                if len(text) > len(e.text):
+                    e.text = text                     # page read later: keep the longer text
+                return e.id
+        if len(self.evidence) >= MAX_EVIDENCE:
+            return "not stored, evidence limit reached"
+        eid = f"E{len(self.evidence) + 1}"
+        self.evidence.append(Evidence(id=eid, url=url, title=title, text=text))
+        return eid
+
+    def web_search(self, query: str) -> str:
+        lines = []
+        for r in search(query, max_results=5):
+            eid = self._add(r.url, r.title, r.content)
+            lines.append(f"[{eid}] {r.title}\n{r.url}\n{r.content[:300]}")
+        return "\n\n".join(lines) or "No results."
+
+    def read_page(self, url: str) -> str:
+        text = fetch_text(url)
+        if not text:
+            return "Could not read that page."
+        eid = self._add(url, url, text)
+        return f"[{eid}] {text[:MAX_CHARS]}"
+
+    def wikipedia_summary(self, title: str) -> str:
+        url = f"https://en.wikipedia.org/api/rest_v1/page/summary/{title.replace(' ', '_')}"
+        r = httpx.get(url, timeout=10, follow_redirects=True,
+                      headers={"User-Agent": "pramaan-factchecker/0.1"})
+        if r.status_code != 200:
+            return f"No Wikipedia article titled {title!r}."
+        data = r.json()
+        extract = data.get("extract", "")
+        page = data.get("content_urls", {}).get("desktop", {}).get("page", url)
+        eid = self._add(page, data.get("title", title), extract)
+        return f"[{eid}] {extract}"
+
+    def call_tool(self, name: str, arguments: str) -> str:
+        tools = {"web_search": self.web_search, "read_page": self.read_page,
+                 "wikipedia_summary": self.wikipedia_summary}
+        if name not in tools:
+            return f"Unknown tool {name!r}."
+        try:
+            result = tools[name](**json.loads(arguments or "{}"))
+        except Exception as err:                      # the model sees the failure and adapts
+            result = f"Tool failed: {type(err).__name__}: {err}"
+        self.trace.append(f"{name}({arguments}) -> {result[:80]!r}")
+        return result
+
+
+def gather_evidence(claim: str) -> Agent:
+    agent = Agent()
+    messages = [{"role": "system", "content": SYSTEM},
+                {"role": "user", "content": f"Claim: {claim}"}]
+    for round_no in range(1, MAX_ROUNDS + 1):
+        started = time.perf_counter()
+        resp = with_backoff(
+            client.chat.completions.create,
+            model=settings.verify_model,
+            messages=messages,
+            tools=TOOLS,
+            tool_choice="required" if round_no == 1 else "auto",   # always search at least once
+            temperature=0.5,
+        )
+        log_call("llm", settings.verify_model, started, "ok",
+                 tokens_in=resp.usage.prompt_tokens, tokens_out=resp.usage.completion_tokens,
+                 step="agent", round=round_no)
+        msg = resp.choices[0].message
+        if not msg.tool_calls:                        # the model said DONE
+            break
+        messages.append({"role": "assistant", "content": msg.content or "",
+                         "tool_calls": [{"id": tc.id, "type": "function",
+                                         "function": {"name": tc.function.name,
+                                                      "arguments": tc.function.arguments}}
+                                        for tc in msg.tool_calls]})
+        for tc in msg.tool_calls:
+            result = agent.call_tool(tc.function.name, tc.function.arguments)
+            messages.append({"role": "tool", "tool_call_id": tc.id, "content": result})
+        log.info("Round %d done, %d evidence items", round_no, len(agent.evidence))
+    return agent
+
+
+def agent_verify(claim: str) -> tuple[SampleVerdict, Agent]:
+    agent = gather_evidence(claim)
+    prompt = PROMPT.format(claim_text=claim, evidence_items=format_evidence(agent.evidence))
+    return check_citations(ask_llm(prompt), agent.evidence), agent
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    claims = sys.argv[1:] or [
+        "The captain of India's 2011 Cricket World Cup winning team was born in Ranchi.",  # two-step, true
+        "Mount Everest is located in Bhutan.",                                             # false
+    ]
+    for claim in claims:
+        verdict, agent = agent_verify(claim)
+        print(f"\nCLAIM: {claim}")
+        for step in agent.trace:
+            print(f"  tool: {step}")
+        print(f"  -> {verdict.verdict}: {verdict.reasoning}")
+        for c in verdict.citations:
+            print(f"     [{c.evidence_id}] {c.url}\n         \"{c.snippet}\"")

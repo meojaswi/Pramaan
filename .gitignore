@@ -11,3 +11,5 @@ wheels/
 
 *.env
 logs/
+data/
+eval_results/

@@ -81,6 +81,19 @@ uv run python -m app.eval.run_eval 30
 The dataset is downloaded on the first run. Results are saved in `eval_results/`, and a
 rerun skips finished claims, so an interrupted run can be resumed.
 
+## Source credibility
+
+The research agent scores each evidence item from 0 to 1. The score combines a
+curated domain reputation (85%), publication recency (5%), and corroboration
+from distinct publishers (10%). Missing dates receive a neutral recency value.
+The starter scores are heuristics. The verdict still depends on what the cited
+text establishes about the claim.
+
+The agent uses an additional structured model call to look for corroboration
+when it has evidence from at least two publishers. If that call fails, domain
+reputation and recency still supply a score. The CLI displays the score next to
+each cited source.
+
 ## Evaluation
 
 FEVER, 29 of 30 sampled claims (one failed with an invalid model response), model
@@ -102,7 +115,8 @@ favour the no-search baseline.
 | Search, page reader, single-pass verifier, retries | Done |
 | Baseline and evaluation harness | In progress |
 | Handwritten agent loop with web search, page reading, Wikipedia, and optional Google Fact Check lookup | Done |
-| Source credibility, claim extraction, voting, report | Planned |
+| Source credibility scoring for agent evidence | Done |
+| Claim extraction, voting, report | Planned |
 | Database, API, Kafka, workers, resume and failure handling | Planned |
 | Image input, web UI, human review, Docker | Planned |
 | Full evaluation | Planned |

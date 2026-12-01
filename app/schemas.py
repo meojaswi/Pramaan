@@ -1,6 +1,7 @@
+from datetime import date
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class Evidence(BaseModel):
@@ -8,6 +9,8 @@ class Evidence(BaseModel):
     url: str
     title: str
     text: str        # exactly what the LLM sees (max 1,500 chars)
+    published_at: date | None = None
+    credibility_score: float | None = Field(default=None, ge=0, le=1)
 
 
 class Citation(BaseModel):

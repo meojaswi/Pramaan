@@ -6,9 +6,10 @@ import logging
 import sys
 from pathlib import Path
 import time
+from typing import TypeVar
 
 from groq import Groq
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from app.config import settings
 from app.schemas import Evidence, SampleVerdict
@@ -25,6 +26,7 @@ MAX_EVIDENCE_CHARS = 1000
 MIN_SNIPPET_CHARS = 300          # shorter snippets get the full page via the reader
 
 client = Groq(api_key=settings.groq_api_key,max_retries=0)
+ResponseModel = TypeVar("ResponseModel", bound=BaseModel)
 
 _DASHES = dict.fromkeys(map(ord, "‐‑‒–—―−"), "-")
 _QUOTES = {ord(c): "'" for c in "‘’‚‛′"} | {ord(c): '"' for c in "“”„‟″"}
@@ -59,7 +61,22 @@ def build_evidence(claim: str, max_results: int = 5) -> list[Evidence]:
 def format_evidence(evidence: list[Evidence]) -> str:
     if not evidence:
         return "(no evidence found)"
-    return "\n\n".join(f"[{e.id}] {e.title}\n{e.url}\n{e.text}" for e in evidence)
+    blocks = []
+    if any(item.credibility_score is not None for item in evidence):
+        blocks.append(
+            "Use source credibility as context when weighing conflicting evidence. "
+            "Check what each excerpt establishes about the claim. Historical sources "
+            "can be decisive when they directly document the facts at issue."
+        )
+    for item in evidence:
+        lines = [f"[{item.id}] {item.title}", item.url]
+        if item.published_at is not None:
+            lines.append(f"Published: {item.published_at.isoformat()}")
+        if item.credibility_score is not None:
+            lines.append(f"Source credibility: {item.credibility_score:.2f}/1")
+        lines.append(item.text)
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
 
 
 def _norm(s: str) -> str:
@@ -83,6 +100,11 @@ def check_citations(v: SampleVerdict, evidence: list[Evidence]) -> SampleVerdict
     return v.model_copy(update={"citations": valid})
 
 def ask_llm(prompt: str) -> SampleVerdict:
+    return ask_structured(prompt, SampleVerdict, "sample_verdict", temperature=0.3)
+
+
+def ask_structured(prompt: str, response_model: type[ResponseModel], schema_name: str,
+                   *, temperature: float) -> ResponseModel:
     for attempt in range(2):     # one retry if the output doesn't fit the schema
         started = time.perf_counter()
         try:
@@ -90,21 +112,21 @@ def ask_llm(prompt: str) -> SampleVerdict:
                 client.chat.completions.create,
                 model=settings.verify_model,
                 messages=[{"role": "user", "content": prompt}],
-                temperature=0.3,
+                temperature=temperature,
                 response_format={
                     "type": "json_schema",
-                    "json_schema": {"name": "sample_verdict",
-                                    "schema": SampleVerdict.model_json_schema()},
+                    "json_schema": {"name": schema_name,
+                                    "schema": response_model.model_json_schema()},
                 },
             )
         except Exception as err:
-            log_call("llm", settings.verify_model, started, type(err).__name__)
+            log_call("llm", settings.verify_model, started, type(err).__name__, step=schema_name)
             raise
         log_call("llm", settings.verify_model, started, "ok",
                  tokens_in=resp.usage.prompt_tokens,
-                 tokens_out=resp.usage.completion_tokens)
+                 tokens_out=resp.usage.completion_tokens, step=schema_name)
         try:
-            return SampleVerdict.model_validate_json(resp.choices[0].message.content)
+            return response_model.model_validate_json(resp.choices[0].message.content)
         except ValidationError as err:
             log.warning("Output did not match schema (attempt %d): %s", attempt + 1, err)
     raise RuntimeError("LLM output did not match the schema twice")

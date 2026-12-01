@@ -3,19 +3,21 @@ import json
 import logging
 import sys
 import time
+from datetime import date
 from pathlib import Path
 import httpx
 
-from groq import Groq
+from groq import APIError, Groq
 
 from app.calllog import log_call
 from app.config import settings
-from app.retry import with_backoff
+from app.credibility import Corroboration, publisher_group, score_evidence
+from app.retry import RetriesExhausted, with_backoff
 from app.schemas import Evidence, SampleVerdict
 from app.tools.fact_check import search_fact_checks
-from app.tools.reader import fetch_text
+from app.tools.reader import fetch_page
 from app.tools.search import search
-from app.verify import PROMPT, ask_llm, check_citations, format_evidence
+from app.verify import PROMPT, ask_llm, ask_structured, check_citations, format_evidence
 
 log = logging.getLogger(__name__)
 client = Groq(api_key=settings.groq_api_key, max_retries=0)
@@ -25,7 +27,9 @@ MAX_EVIDENCE = 8      # keeps the final prompt under Groq's 8K tokens per minute
 MAX_CHARS = 1500
 
 
-SYSTEM = (Path(__file__).parent / "prompts" / "research.md").read_text(encoding="utf-8")
+PROMPTS = Path(__file__).parent / "prompts"
+SYSTEM = (PROMPTS / "research.md").read_text(encoding="utf-8")
+CORROBORATE = (PROMPTS / "corroborate.md").read_text(encoding="utf-8")
 
 TOOLS = [
     {"type": "function", "function": {
@@ -48,24 +52,27 @@ class Agent:
         self.evidence: list[Evidence] = []
         self.trace: list[str] = []
 
-    def _add(self, url: str, title: str, text: str) -> str:
+    def _add(self, url: str, title: str, text: str, published_at: date | None = None) -> str:
         """Store text as evidence (one item per URL) and return its id."""
         text = text[:MAX_CHARS]
         for e in self.evidence:
             if e.url == url:
                 if len(text) > len(e.text):
                     e.text = text                     # page read later: keep the longer text
+                    e.published_at = published_at or e.published_at
+                elif e.published_at is None:
+                    e.published_at = published_at
                 return e.id
         if len(self.evidence) >= MAX_EVIDENCE:
             return "not stored, evidence limit reached"
         eid = f"E{len(self.evidence) + 1}"
-        self.evidence.append(Evidence(id=eid, url=url, title=title, text=text))
+        self.evidence.append(Evidence(id=eid, url=url, title=title, text=text, published_at=published_at))
         return eid
 
     def web_search(self, query: str, **_extra: object) -> str:
         lines = []
         for r in search(query, max_results=5):
-            eid = self._add(r.url, r.title, r.content)
+            eid = self._add(r.url, r.title, r.content, r.published_at)
             lines.append(f"[{eid}] {r.title}\n{r.url}\n{r.content[:300]}")
         return "\n\n".join(lines) or "No results."
 
@@ -83,11 +90,11 @@ class Agent:
         )
 
     def read_page(self, url: str) -> str:
-        text = fetch_text(url)
-        if not text:
+        page = fetch_page(url)
+        if not page:
             return "Could not read that page."
-        eid = self._add(url, url, text)
-        return f"[{eid}] {text[:MAX_CHARS]}"
+        eid = self._add(page.url, page.url, page.text, page.published_at)
+        return f"[{eid}] {page.text[:MAX_CHARS]}"
 
     def wikipedia_summary(self, title: str) -> str:
         url = f"https://en.wikipedia.org/api/rest_v1/page/summary/{title.replace(' ', '_')}"
@@ -153,6 +160,15 @@ def gather_evidence(claim: str) -> Agent:
 
 def agent_verify(claim: str) -> tuple[SampleVerdict, Agent]:
     agent = gather_evidence(claim)
+    pairs = []
+    publishers = {publisher_group(item.url) for item in agent.evidence if item.text.strip()} - {""}
+    if len(publishers) >= 2:
+        prompt = CORROBORATE.format(claim_text=claim, evidence_items=format_evidence(agent.evidence))
+        try:
+            pairs = ask_structured(prompt, Corroboration, "corroboration", temperature=0.0).pairs
+        except (APIError, RetriesExhausted, RuntimeError) as error:
+            log.warning("Source corroboration unavailable (%s)", type(error).__name__)
+    score_evidence(agent.evidence, pairs)
     prompt = PROMPT.format(claim_text=claim, evidence_items=format_evidence(agent.evidence))
     return check_citations(ask_llm(prompt), agent.evidence), agent
 
@@ -169,5 +185,7 @@ if __name__ == "__main__":
         for step in agent.trace:
             print(f"  tool: {step}")
         print(f"  -> {verdict.verdict}: {verdict.reasoning}")
+        credibility = {item.id: item.credibility_score for item in agent.evidence}
         for c in verdict.citations:
-            print(f"     [{c.evidence_id}] {c.url}\n         \"{c.snippet}\"")
+            print(f"     [{c.evidence_id}] {c.url} (source credibility {credibility[c.evidence_id]:.2f}/1)"
+                  f"\n         \"{c.snippet}\"")

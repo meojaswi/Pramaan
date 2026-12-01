@@ -2,11 +2,15 @@
 import io
 import logging
 import sys
+from dataclasses import dataclass
+from datetime import date
 from urllib.parse import urlparse
 
 import httpx
 import trafilatura
 from pypdf import PdfReader
+
+from app.credibility import parse_published_at
 
 log = logging.getLogger(__name__)
 
@@ -17,7 +21,14 @@ MIN_CHARS = 200                   # less than this is not a real article
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; FactCheckerBot/0.1)"}
 
 
-def _download(url: str) -> tuple[bytes, str] | None:
+@dataclass(frozen=True)
+class Page:
+    url: str
+    text: str
+    published_at: date | None
+
+
+def _download(url: str) -> tuple[bytes, str, str] | None:
     with httpx.Client(timeout=TIMEOUT, follow_redirects=True, headers=HEADERS) as client:
         with client.stream("GET", url) as resp:
             resp.raise_for_status()
@@ -29,7 +40,7 @@ def _download(url: str) -> tuple[bytes, str] | None:
                     log.warning("Too big, skipped: %s", url)
                     return None
                 chunks.append(chunk)
-            return b"".join(chunks), content_type
+            return b"".join(chunks), content_type, str(resp.url)
 
 
 def _pdf_text(data: bytes) -> str:
@@ -37,19 +48,27 @@ def _pdf_text(data: bytes) -> str:
     return "\n".join(page.extract_text() or "" for page in reader.pages)
 
 
-def fetch_text(url: str) -> str | None:
-    if urlparse(url).scheme not in ("http", "https"):
-        return None
+def fetch_page(url: str) -> Page | None:
     try:
+        if urlparse(url).scheme not in ("http", "https"):
+            return None
         downloaded = _download(url)
         if downloaded is None:
             return None
-        data, content_type = downloaded
-        if "pdf" in content_type or url.lower().endswith(".pdf"):
+        data, content_type, final_url = downloaded
+        published_at = None
+        if "pdf" in content_type or urlparse(final_url).path.lower().endswith(".pdf"):
             text = _pdf_text(data)
         elif "html" in content_type or "xml" in content_type or not content_type:
-            text = trafilatura.extract(data, url=url, include_comments=False,
-                                       include_tables=False, favor_precision=True)
+            doc = trafilatura.bare_extraction(
+                data, url=final_url, include_comments=False, include_tables=False,
+                favor_precision=True, with_metadata=True,
+                date_extraction_params={"original_date": True, "extensive_search": False},
+            )
+            if doc is None:
+                return None
+            text = doc.text
+            published_at = parse_published_at(doc.date)
         else:
             log.info("Unsupported content type %s: %s", content_type, url)
             return None
@@ -59,7 +78,12 @@ def fetch_text(url: str) -> str | None:
 
     if not text or len(text.strip()) < MIN_CHARS:
         return None
-    return text.strip()[:MAX_CHARS]
+    return Page(final_url, text.strip()[:MAX_CHARS], published_at)
+
+
+def fetch_text(url: str) -> str | None:
+    page = fetch_page(url)
+    return page.text if page is not None else None
 
 
 if __name__ == "__main__":

@@ -21,6 +21,7 @@ class Settings:
     search_backend:str
     searxng_url:str
     verify_model:str
+    google_fact_check_api_key: str | None = None
 
 
 settings = Settings(
@@ -30,4 +31,5 @@ settings = Settings(
     search_backend=os.getenv("SEARCH_BACKEND", "tavily"),
     searxng_url=os.getenv("SEARXNG_URL", "http://localhost:8888"),
     verify_model=os.getenv("VERIFY_MODEL","openai/gpt-oss-120b"),
+    google_fact_check_api_key=os.getenv("GOOGLE_FACT_CHECK_API_KEY", "").strip() or None,
 )

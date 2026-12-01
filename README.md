@@ -5,7 +5,7 @@ article link or an image of text, and get a report with a verdict per claim
 (`SUPPORTED`, `REFUTED` or `UNVERIFIABLE`), each backed by cited web evidence.
 
 > **Status:** early development. Today it checks **one claim at a time** from the
-> command line. The agent loop, voting, API, queue, database and web UI are not built yet.
+> command line with a single-pass verifier or a tool-using research agent.
 
 ## System design
 
@@ -16,6 +16,7 @@ The target design for v1:
 ## What works today
 
 - Web search with two backends: Tavily and SearXNG
+- Optional Google Fact Check lookup for finding published claim reviews
 - Page reader for HTML and PDF pages
 - Single-pass claim verifier with structured output
 - Citation check: a `SUPPORTED` or `REFUTED` verdict without a quote found in the
@@ -41,9 +42,15 @@ Then fill in `.env`:
 |---|---|
 | `GROQ_API_KEY` | Required |
 | `TAVILY_API_KEY` | Needed for the Tavily backend |
+| `GOOGLE_FACT_CHECK_API_KEY` | Optional. Enables lookup of published claim reviews before web search |
 | `SEARCH_BACKEND` | `tavily` (default) or `searxng` |
 | `VERIFY_MODEL` | Model used for verdicts |
 | `SEARXNG_URL`, `SEARXNG_SECRET` | Needed for the SearXNG backend |
+
+For the optional lookup, enable the [Fact Check Tools API](https://console.cloud.google.com/apis/library/factchecktools.googleapis.com)
+in your Google Cloud project and add its API key to `.env`. The agent reads relevant
+publisher pages for evidence and uses web search when the lookup is unavailable
+or returns no matches.
 
 To use SearXNG:
 
@@ -57,6 +64,12 @@ Check a claim:
 
 ```bash
 uv run python -m app.verify "Mount Everest is located in Bhutan."
+```
+
+Check a claim with the research agent and see its tool trace:
+
+```bash
+uv run python -m app.agent "NASA confirmed the Earth will go dark for six days."
 ```
 
 Run the evaluation on 30 FEVER claims:
@@ -88,7 +101,7 @@ favour the no-search baseline.
 |---|---|
 | Search, page reader, single-pass verifier, retries | Done |
 | Baseline and evaluation harness | In progress |
-| Agent loop with tools (LangGraph) | Next |
+| Handwritten agent loop with web search, page reading, Wikipedia, and optional Google Fact Check lookup | Done |
 | Source credibility, claim extraction, voting, report | Planned |
 | Database, API, Kafka, workers, resume and failure handling | Planned |
 | Image input, web UI, human review, Docker | Planned |

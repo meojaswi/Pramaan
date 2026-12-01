@@ -12,6 +12,7 @@ from app.calllog import log_call
 from app.config import settings
 from app.retry import with_backoff
 from app.schemas import Evidence, SampleVerdict
+from app.tools.fact_check import search_fact_checks
 from app.tools.reader import fetch_text
 from app.tools.search import search
 from app.verify import PROMPT, ask_llm, check_citations, format_evidence
@@ -61,12 +62,25 @@ class Agent:
         self.evidence.append(Evidence(id=eid, url=url, title=title, text=text))
         return eid
 
-    def web_search(self, query: str) -> str:
+    def web_search(self, query: str, **_extra: object) -> str:
         lines = []
         for r in search(query, max_results=5):
             eid = self._add(r.url, r.title, r.content)
             lines.append(f"[{eid}] {r.title}\n{r.url}\n{r.content[:300]}")
         return "\n\n".join(lines) or "No results."
+
+    def fact_check_lookup(self, query: str) -> str:
+        matches = search_fact_checks(query)
+        if not matches:
+            return "No published fact-check reviews found for this query."
+        return "\n\n".join(
+            f"{match.title[:160] or 'Published fact-check review'}\n{match.url}\n"
+            f"Matched claim: {match.claim[:300]}\n"
+            f"Publisher: {match.publisher[:100] or 'Unknown'}\n"
+            f"Publisher rating: {match.rating[:160] or 'Unavailable'}\n"
+            f"Review date: {match.review_date[:40] or 'Unavailable'}"
+            for match in matches
+        )
 
     def read_page(self, url: str) -> str:
         text = fetch_text(url)
@@ -89,7 +103,8 @@ class Agent:
 
     def call_tool(self, name: str, arguments: str) -> str:
         tools = {"web_search": self.web_search, "read_page": self.read_page,
-                 "wikipedia_summary": self.wikipedia_summary}
+                 "wikipedia_summary": self.wikipedia_summary,
+                 "fact_check_lookup": self.fact_check_lookup}
         if name not in tools:
             return f"Unknown tool {name!r}."
         try:
@@ -102,8 +117,12 @@ class Agent:
 
 def gather_evidence(claim: str) -> Agent:
     agent = Agent()
+    research_input = f"Claim: {claim}"
+    if settings.google_fact_check_api_key:
+        lookup = agent.call_tool("fact_check_lookup", json.dumps({"query": claim}))
+        research_input += f"\n\nPreliminary Google Fact Check lookup result:\n{lookup}"
     messages = [{"role": "system", "content": SYSTEM},
-                {"role": "user", "content": f"Claim: {claim}"}]
+                {"role": "user", "content": research_input}]
     for round_no in range(1, MAX_ROUNDS + 1):
         started = time.perf_counter()
         resp = with_backoff(
@@ -111,7 +130,7 @@ def gather_evidence(claim: str) -> Agent:
             model=settings.verify_model,
             messages=messages,
             tools=TOOLS,
-            tool_choice="required" if round_no == 1 else "auto",   # always search at least once
+            tool_choice="required" if round_no == 1 else "auto",
             temperature=0.5,
         )
         log_call("llm", settings.verify_model, started, "ok",

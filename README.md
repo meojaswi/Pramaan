@@ -6,6 +6,7 @@ article link or an image of text, and get a report with a verdict per claim
 
 > **Status:** early development. Today it checks **one claim at a time** from the
 > command line with a single-pass verifier or a tool-using research agent.
+> It can also extract standalone claims from an article.
 
 ## System design
 
@@ -44,6 +45,7 @@ Then fill in `.env`:
 | `TAVILY_API_KEY` | Needed for the Tavily backend |
 | `GOOGLE_FACT_CHECK_API_KEY` | Optional. Enables lookup of published claim reviews before web search |
 | `SEARCH_BACKEND` | `tavily` (default) or `searxng` |
+| `GROQ_MODEL` | Model used for claim extraction, with strict structured output support |
 | `VERIFY_MODEL` | Model used for verdicts |
 | `SEARXNG_URL`, `SEARXNG_SECRET` | Needed for the SearXNG backend |
 
@@ -71,6 +73,18 @@ Check a claim with the research agent and see its tool trace:
 ```bash
 uv run python -m app.agent "NASA confirmed the Earth will go dark for six days."
 ```
+
+Extract factual claims from an article URL.
+
+```bash
+uv run python -m app.extract "https://www.isro.gov.in/ISRO_EN/Aditya_L1_Mission_Completion_of_First_Halo_Orbit.html"
+```
+
+Use `-` in place of the URL to read text from standard input. The JSON includes a
+claim ID, the source quote, and zero-based, end-exclusive offsets into the cleaned
+article text. Longer articles are processed in sections with earlier text available
+for context. A final screening call removes non-factual candidates. A quote that
+cannot be located has `null` offsets.
 
 Run the evaluation on 30 FEVER claims:
 
@@ -116,7 +130,8 @@ favour the no-search baseline.
 | Baseline and evaluation harness | In progress |
 | Handwritten agent loop with web search, page reading, Wikipedia, and optional Google Fact Check lookup | Done |
 | Source credibility scoring for agent evidence | Done |
-| Claim extraction, voting, report | Planned |
+| Claim extraction with quote highlights | Done |
+| Voting and report | Planned |
 | Database, API, Kafka, workers, resume and failure handling | Planned |
 | Image input, web UI, human review, Docker | Planned |
 | Full evaluation | Planned |

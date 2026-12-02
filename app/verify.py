@@ -6,9 +6,9 @@ import logging
 import sys
 from pathlib import Path
 import time
-from typing import TypeVar
+from typing import Literal, TypeVar
 
-from groq import Groq
+from groq import BadRequestError, Groq
 from pydantic import BaseModel, ValidationError
 
 from app.config import settings
@@ -104,29 +104,48 @@ def ask_llm(prompt: str) -> SampleVerdict:
 
 
 def ask_structured(prompt: str, response_model: type[ResponseModel], schema_name: str,
-                   *, temperature: float) -> ResponseModel:
+                   *, temperature: float, model: str | None = None,
+                   system_prompt: str | None = None, strict: bool = False,
+                   max_completion_tokens: int | None = None,
+                   reasoning_effort: Literal["low"] | None = None) -> ResponseModel:
+    model = model or settings.verify_model
+    messages = [{"role": "user", "content": prompt}]
+    if system_prompt is not None:
+        messages.insert(0, {"role": "system", "content": system_prompt})
+    response_format = {
+        "type": "json_schema",
+        "json_schema": {"name": schema_name, "strict": strict,
+                        "schema": response_model.model_json_schema()},
+    }
     for attempt in range(2):     # one retry if the output doesn't fit the schema
         started = time.perf_counter()
         try:
             resp = with_backoff(
                 client.chat.completions.create,
-                model=settings.verify_model,
-                messages=[{"role": "user", "content": prompt}],
+                model=model,
+                messages=messages,
                 temperature=temperature,
-                response_format={
-                    "type": "json_schema",
-                    "json_schema": {"name": schema_name,
-                                    "schema": response_model.model_json_schema()},
-                },
+                response_format=response_format,
+                max_completion_tokens=max_completion_tokens,
+                reasoning_effort=reasoning_effort,
             )
         except Exception as err:
-            log_call("llm", settings.verify_model, started, type(err).__name__, step=schema_name)
+            log_call("llm", model, started, type(err).__name__, step=schema_name)
+            if strict and attempt == 0 and isinstance(err, BadRequestError) and isinstance(err.body, dict):
+                details = err.body.get("error")
+                if isinstance(details, dict) and details.get("code") == "json_validate_failed":
+                    log.warning("Groq rejected the structured response, retrying with local schema validation")
+                    response_format = {"type": "text"}
+                    continue
             raise
-        log_call("llm", settings.verify_model, started, "ok",
+        log_call("llm", model, started, "ok",
                  tokens_in=resp.usage.prompt_tokens,
                  tokens_out=resp.usage.completion_tokens, step=schema_name)
         try:
-            return response_model.model_validate_json(resp.choices[0].message.content)
+            content = resp.choices[0].message.content
+            if response_format["type"] == "text" and content is not None:
+                content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content.strip())
+            return response_model.model_validate_json(content)
         except ValidationError as err:
             log.warning("Output did not match schema (attempt %d): %s", attempt + 1, err)
     raise RuntimeError("LLM output did not match the schema twice")

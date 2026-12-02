@@ -1,7 +1,48 @@
 from datetime import date
 from typing import Literal
+from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+class ExtractedClaim(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    text: str
+    source_quote: str
+
+    @field_validator("text", "source_quote")
+    @classmethod
+    def require_text(cls, value: str) -> str:
+        if not value:
+            raise ValueError("Expected non-blank text")
+        return value
+
+
+class ClaimCandidate(ExtractedClaim):
+    kind: Literal["fact", "opinion", "forecast", "hypothetical", "other"]
+
+
+class ExtractionResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    claims: list[ClaimCandidate]
+
+
+class ClaimScreen(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    excluded: list[int]
+
+
+class ArticleClaim(ExtractedClaim):
+    claim_id: UUID
+    span_start: int | None = None
+    span_end: int | None = None
+
+
+class ArticleClaims(BaseModel):
+    claims: list[ArticleClaim]
 
 
 class Evidence(BaseModel):

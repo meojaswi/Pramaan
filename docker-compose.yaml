@@ -1,7 +1,7 @@
 # Fact checker: full v1 stack.
 # Start only what you need while building:
 #   step 2:  docker compose up -d searxng
-#   step 12: docker compose up -d postgres
+#   step 12: docker compose run --build --rm migrate
 #   step 14: docker compose up -d kafka kafka-init
 #   all:     docker compose up --build
 #   scale:   docker compose up -d --scale worker=2   (on Groq free tier, 1 worker per model)
@@ -25,11 +25,11 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
     ports:
-      - "5432:5432"            # for psql / DB tools on your laptop
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -90,9 +90,17 @@ services:
     restart: unless-stopped
 
   # ---------- application ----------
-  migrate:                     # one-shot: creates/updates tables 
+  migrate:                     # one-shot: creates/updates tables
     <<: *app
     command: ["alembic", "upgrade", "head"]
+    env_file: []
+    environment:
+      DATABASE_URL: postgresql+psycopg://
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB}
     depends_on:
       postgres:
         condition: service_healthy

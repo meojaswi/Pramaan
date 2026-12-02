@@ -28,7 +28,7 @@ The target design for v1:
 ## Setup
 
 You need [uv](https://docs.astral.sh/uv/), a [Groq](https://console.groq.com/) API key
-and a [Tavily](https://tavily.com/) API key. Docker is needed only for SearXNG.
+and a [Tavily](https://tavily.com/) API key. Docker runs the local SearXNG and PostgreSQL services.
 
 ```bash
 git clone https://github.com/meojaswi/Pramaan.git
@@ -59,6 +59,21 @@ To use SearXNG:
 ```bash
 docker compose up -d searxng
 ```
+
+### PostgreSQL schema
+
+Set `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB` in `.env`.
+This command starts PostgreSQL 16 and runs the Alembic migrations once.
+
+```bash
+docker compose run --build --rm migrate
+```
+
+Database files are stored in the `pgdata` volume. Compose services connect to
+`postgres:5432`. To run Alembic from your laptop, set `DATABASE_URL` in `.env`
+to the database at `localhost:5432` and run `uv run alembic upgrade head`.
+If port 5432 is already in use, change `POSTGRES_HOST_PORT` and use the same
+port in your laptop's `DATABASE_URL`.
 
 ## Usage
 

@@ -3,6 +3,7 @@ import json
 import logging
 import sys
 import time
+from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 import httpx
@@ -25,6 +26,12 @@ client = Groq(api_key=settings.groq_api_key, max_retries=0)
 MAX_ROUNDS = 3        # model turns that may call tools
 MAX_EVIDENCE = 8      # keeps the final prompt under Groq's 8K tokens per minute
 MAX_CHARS = 1500
+SAMPLE_TEMPERATURE = 0.65
+RESEARCH_DIRECTIONS = (
+    "Start with primary sources, including original records or official statements.",
+    "Rephrase the claim as search terms and look for independent reporting that may contradict it.",
+    "Search for the specific details that would distinguish a true claim from a similar false one.",
+)
 
 
 PROMPTS = Path(__file__).parent / "prompts"
@@ -48,9 +55,10 @@ TOOLS = [
 
 
 class Agent:
-    def __init__(self) -> None:
+    def __init__(self, *, reserve_query: Callable[[str], bool] | None = None) -> None:
         self.evidence: list[Evidence] = []
         self.trace: list[str] = []
+        self.reserve_query = reserve_query
 
     def _add(self, url: str, title: str, text: str, published_at: date | None = None) -> str:
         """Store text as evidence (one item per URL) and return its id."""
@@ -70,6 +78,8 @@ class Agent:
         return eid
 
     def web_search(self, query: str, **_extra: object) -> str:
+        if self.reserve_query is not None and not self.reserve_query(query):
+            return "This search query was already used for this claim. Try different wording or another angle."
         lines = []
         for r in search(query, max_results=5):
             eid = self._add(r.url, r.title, r.content, r.published_at)
@@ -122,10 +132,13 @@ class Agent:
         return result
 
 
-def gather_evidence(claim: str) -> Agent:
-    agent = Agent()
+def gather_evidence(claim: str, *, sample_index: int | None = None,
+                    reserve_query: Callable[[str], bool] | None = None) -> Agent:
+    agent = Agent(reserve_query=reserve_query)
     research_input = f"Claim: {claim}"
-    if settings.google_fact_check_api_key:
+    if sample_index is not None:
+        research_input += f"\n\nResearch direction: {RESEARCH_DIRECTIONS[sample_index]}"
+    if settings.google_fact_check_api_key and sample_index in (None, 0):
         lookup = agent.call_tool("fact_check_lookup", json.dumps({"query": claim}))
         research_input += f"\n\nPreliminary Google Fact Check lookup result:\n{lookup}"
     messages = [{"role": "system", "content": SYSTEM},
@@ -138,7 +151,7 @@ def gather_evidence(claim: str) -> Agent:
             messages=messages,
             tools=TOOLS,
             tool_choice="required" if round_no == 1 else "auto",
-            temperature=0.5,
+            temperature=0.5 if sample_index is None else SAMPLE_TEMPERATURE,
         )
         log_call("llm", settings.verify_model, started, "ok",
                  tokens_in=resp.usage.prompt_tokens, tokens_out=resp.usage.completion_tokens,
@@ -158,8 +171,9 @@ def gather_evidence(claim: str) -> Agent:
     return agent
 
 
-def agent_verify(claim: str) -> tuple[SampleVerdict, Agent]:
-    agent = gather_evidence(claim)
+def agent_verify(claim: str, *, sample_index: int | None = None,
+                 reserve_query: Callable[[str], bool] | None = None) -> tuple[SampleVerdict, Agent]:
+    agent = gather_evidence(claim, sample_index=sample_index, reserve_query=reserve_query)
     pairs = []
     publishers = {publisher_group(item.url) for item in agent.evidence if item.text.strip()} - {""}
     if len(publishers) >= 2:
@@ -170,7 +184,8 @@ def agent_verify(claim: str) -> tuple[SampleVerdict, Agent]:
             log.warning("Source corroboration unavailable (%s)", type(error).__name__)
     score_evidence(agent.evidence, pairs)
     prompt = PROMPT.format(claim_text=claim, evidence_items=format_evidence(agent.evidence))
-    return check_citations(ask_llm(prompt), agent.evidence), agent
+    verdict = ask_llm(prompt, temperature=0.3 if sample_index is None else SAMPLE_TEMPERATURE)
+    return check_citations(verdict, agent.evidence), agent
 
 
 if __name__ == "__main__":

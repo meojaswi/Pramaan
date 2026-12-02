@@ -99,8 +99,8 @@ def check_citations(v: SampleVerdict, evidence: list[Evidence]) -> SampleVerdict
                              citations=[])
     return v.model_copy(update={"citations": valid})
 
-def ask_llm(prompt: str) -> SampleVerdict:
-    return ask_structured(prompt, SampleVerdict, "sample_verdict", temperature=0.3)
+def ask_llm(prompt: str, *, temperature: float = 0.3) -> SampleVerdict:
+    return ask_structured(prompt, SampleVerdict, "sample_verdict", temperature=temperature)
 
 
 def ask_structured(prompt: str, response_model: type[ResponseModel], schema_name: str,

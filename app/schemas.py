@@ -60,7 +60,30 @@ class Citation(BaseModel):
     snippet: str     # copied word for word from that evidence item
 
 
+Label = Literal["SUPPORTED", "REFUTED", "UNVERIFIABLE"]
+ReviewReason = Literal["no_evidence", "split", "samples_failed"]
+
+
 class SampleVerdict(BaseModel):
-    verdict: Literal["SUPPORTED", "REFUTED", "UNVERIFIABLE"]
+    verdict: Label
     reasoning: str
     citations: list[Citation]
+
+
+class Vote(BaseModel):
+    sample_index: int = Field(ge=0, le=2)
+    verdict: Label | None
+    reasoning: str | None = None
+    citations: list[Citation] = Field(default_factory=list)
+
+
+class ClaimResult(BaseModel):
+    claim_id: str
+    claim_text: str
+    verdict: Label
+    confidence: float = Field(ge=0, le=1)
+    justification: str
+    votes: list[Vote]
+    k: Literal[2, 3]
+    needs_review: bool
+    review_reason: ReviewReason | None = None

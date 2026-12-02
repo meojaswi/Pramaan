@@ -76,7 +76,7 @@ def test_agent_scores_evidence_before_verdict(monkeypatch, corroboration_fails):
     gathered = agent.Agent()
     gathered._add("https://isro.gov.in/update", "Update", "The mission launched at noon.", date(2024, 1, 2))
     gathered._add("https://reuters.com/report", "Report", "The launch took place at 12 p.m.")
-    monkeypatch.setattr(agent, "gather_evidence", lambda _claim: gathered)
+    monkeypatch.setattr(agent, "gather_evidence", lambda _claim, **_options: gathered)
     corroboration = Mock(
         return_value=Corroboration(pairs=[EvidencePair(first_id="E1", second_id="E2")]),
         side_effect=RuntimeError("Invalid response") if corroboration_fails else None,

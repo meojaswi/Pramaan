@@ -74,6 +74,16 @@ Check a claim with the research agent and see its tool trace:
 uv run python -m app.agent "NASA confirmed the Earth will go dark for six days."
 ```
 
+Check a claim with independent votes and early stopping.
+
+```bash
+uv run python -m app.voting "Mount Everest is located in Bhutan."
+```
+
+Two passes run in parallel with different research directions. A disagreement
+or failed pass triggers a third check. Each vote has its own rationale and
+citations. The result reports vote agreement and the reason for review, if any.
+
 Extract factual claims from an article URL.
 
 ```bash
@@ -131,7 +141,8 @@ favour the no-search baseline.
 | Handwritten agent loop with web search, page reading, Wikipedia, and optional Google Fact Check lookup | Done |
 | Source credibility scoring for agent evidence | Done |
 | Claim extraction with quote highlights | Done |
-| Voting and report | Planned |
+| Voting with early stopping | Done |
+| Article report | Planned |
 | Database, API, Kafka, workers, resume and failure handling | Planned |
 | Image input, web UI, human review, Docker | Planned |
 | Full evaluation | Planned |

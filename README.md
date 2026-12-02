@@ -62,6 +62,15 @@ docker compose up -d searxng
 
 ## Usage
 
+Check an article and print a JSON report.
+
+```bash
+uv run python -m app.check "https://global.jaxa.jp/press/2024/01/20240120-1_e.html"
+```
+
+The report includes verdict counts, a summary, source highlights, and each
+claim's verdict, confidence, and citations.
+
 Check a claim:
 
 ```bash
@@ -105,6 +114,16 @@ uv run python -m app.eval.run_eval 30
 The dataset is downloaded on the first run. Results are saved in `eval_results/`, and a
 rerun skips finished claims, so an interrupted run can be resumed.
 
+Run the full voting agent on the 50-claim development sample.
+
+```bash
+uv run python -m app.eval.run_eval 50 --system full_agent
+```
+
+Repeat `--system` to compare it with `llm_only` and `verifier_new_prompt` on
+the same claims. The full-agent results are saved to `eval_results/full_agent.jsonl`.
+The benchmark pauses at Groq's daily quota and resumes with the same command.
+
 ## Source credibility
 
 The research agent scores each evidence item from 0 to 1. The score combines a
@@ -142,7 +161,7 @@ favour the no-search baseline.
 | Source credibility scoring for agent evidence | Done |
 | Claim extraction with quote highlights | Done |
 | Voting with early stopping | Done |
-| Article report | Planned |
+| End-to-end article report | Done |
 | Database, API, Kafka, workers, resume and failure handling | Planned |
 | Image input, web UI, human review, Docker | Planned |
 | Full evaluation | Planned |

@@ -1,4 +1,5 @@
-"""LLM-only baseline vs the step-4 verifier on FEVER claims."""
+"""Evaluate the baselines and full voting agent on FEVER claims."""
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -7,8 +8,10 @@ from sklearn.metrics import accuracy_score, f1_score
 
 from app.eval.baseline import llm_only
 from app.eval.fever import LABELS, load_fever
+from app.retry import DailyQuotaExceeded
 from app.schemas import Evidence
 from app.verify import ask_llm, build_evidence, check_citations, format_evidence
+from app.voting import verify_claim
 
 OUT = Path(__file__).resolve().parents[2] / "eval_results"
 EVIDENCE = OUT / "evidence.jsonl"
@@ -24,7 +27,7 @@ def read_rows(path) -> dict[str, dict]:
 
 
 def append_row(path, row) -> None:
-    OUT.mkdir(exist_ok=True)
+    path.parent.mkdir(exist_ok=True)
     with path.open("a", encoding="utf-8") as f:
         f.write(json.dumps(row) + "\n")
 
@@ -61,10 +64,17 @@ def verifier(prompt_file):
     return run_one
 
 
-SYSTEMS = {
+def run_agent(c) -> dict:
+    result = verify_claim(c["claim"], abort_on_daily_quota=True)
+    return {"pred": result.verdict, "reasoning": result.justification,
+            **result.model_dump(mode="json", exclude={"claim_text", "justification"})}
+
+
+BASELINES = {
     "llm_only": run_baseline,
     "verifier_new_prompt": verifier("verify.md"),
 }
+SYSTEMS = {**BASELINES, "full_agent": run_agent}
 
 
 def run(name, fn, claims) -> dict[str, dict]:
@@ -76,6 +86,10 @@ def run(name, fn, claims) -> dict[str, dict]:
             continue
         try:
             result = fn(c)
+        except DailyQuotaExceeded:
+            print(f"[{name}] Paused at Groq's daily quota. Run the same command again to resume.",
+                  file=sys.stderr, flush=True)
+            break
         except Exception as err:               # not saved, so the next run retries it
             print(f"[{name}] FAILED {c['id']}: {type(err).__name__}: {err}", flush=True)
             continue
@@ -94,16 +108,34 @@ def score(rows) -> tuple[float, float]:
             f1_score(y_true, y_pred, average="macro", labels=LABELS, zero_division=0))
 
 
-if __name__ == "__main__":
-    n = int(sys.argv[1]) if len(sys.argv) > 1 else 50
-    claims = load_fever(n)
-    results = {name: run(name, fn, claims) for name, fn in SYSTEMS.items()}
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("n", type=int, nargs="?", default=50, help="Number of claims to evaluate")
+    parser.add_argument("--system", action="append", choices=SYSTEMS,
+                        help="System to run. Repeat to compare selected systems. Defaults to both baselines.")
+    args = parser.parse_args()
+    if args.n < 1:
+        parser.error("the number of claims must be positive")
+    claims = load_fever(args.n)
+    names = dict.fromkeys(args.system or BASELINES)
+    results = {name: run(name, SYSTEMS[name], claims) for name in names}
     # score only the claims every system finished, so the numbers are comparable
     common = [c["id"] for c in claims if all(c["id"] in r for r in results.values())]
     if not common:
+        if "full_agent" in names:
+            print(f"Completed 0/{len(claims)} claims across the selected systems.", file=sys.stderr)
+            sys.exit(2)
         sys.exit("No claim was finished by every system.")
 
     print(f"\n{'system':<20} {'n':>4} {'accuracy':>9} {'macro-F1':>9}")
     for name, rows in results.items():
         acc, f1 = score([rows[i] for i in common])
         print(f"{name:<20} {len(common):>4} {acc:>9.2f} {f1:>9.2f}")
+    if len(common) != len(claims):
+        print(f"Completed {len(common)}/{len(claims)} claims across the selected systems.", file=sys.stderr)
+        if "full_agent" in names:
+            sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()

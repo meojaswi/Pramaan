@@ -13,6 +13,10 @@ class RetriesExhausted(Exception):
     pass
 
 
+class DailyQuotaExceeded(RetriesExhausted):
+    pass
+
+
 def _retry_after(err: APIStatusError) -> float | None:
     value = err.response.headers.get("retry-after")
     try:
@@ -26,6 +30,10 @@ def with_backoff(call, *args, **kwargs):
         try:
             return call(*args, **kwargs)
         except RateLimitError as err:                       # 429
+            details = err.body.get("error") if isinstance(err.body, dict) else None
+            message = str(details.get("message", "")).casefold() if isinstance(details, dict) else ""
+            if "tokens per day" in message or "requests per day" in message:
+                raise DailyQuotaExceeded("Groq daily quota reached") from err
             wait = _retry_after(err) or random.uniform(0, min(MAX_DELAY, BASE_DELAY * 2 ** attempt))
         except APIStatusError as err:
             if err.status_code < 500:

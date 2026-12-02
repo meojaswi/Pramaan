@@ -13,7 +13,7 @@ from groq import APIError, Groq
 from app.calllog import log_call
 from app.config import settings
 from app.credibility import Corroboration, publisher_group, score_evidence
-from app.retry import RetriesExhausted, with_backoff
+from app.retry import DailyQuotaExceeded, RetriesExhausted, with_backoff
 from app.schemas import Evidence, SampleVerdict
 from app.tools.fact_check import search_fact_checks
 from app.tools.reader import fetch_page
@@ -180,6 +180,8 @@ def agent_verify(claim: str, *, sample_index: int | None = None,
         prompt = CORROBORATE.format(claim_text=claim, evidence_items=format_evidence(agent.evidence))
         try:
             pairs = ask_structured(prompt, Corroboration, "corroboration", temperature=0.0).pairs
+        except DailyQuotaExceeded:
+            raise
         except (APIError, RetriesExhausted, RuntimeError) as error:
             log.warning("Source corroboration unavailable (%s)", type(error).__name__)
     score_evidence(agent.evidence, pairs)

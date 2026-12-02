@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from app.agent import agent_verify
 from app.calllog import log_call
+from app.retry import DailyQuotaExceeded
 from app.schemas import ArticleClaim, ClaimResult, Label, ReviewReason, Vote
 
 log = logging.getLogger(__name__)
@@ -52,17 +53,20 @@ def aggregate(claim_id: str, claim_text: str, votes: Sequence[Vote]) -> ClaimRes
     )
 
 
-def _run_vote(claim_text: str, sample_index: int, reserve_query: Callable[[str], bool]) -> Vote:
+def _run_vote(claim_text: str, sample_index: int, reserve_query: Callable[[str], bool],
+              *, abort_on_daily_quota: bool) -> Vote:
     try:
         result, _agent = agent_verify(claim_text, sample_index=sample_index, reserve_query=reserve_query)
         return Vote(sample_index=sample_index, verdict=result.verdict,
                     reasoning=result.reasoning, citations=result.citations)
     except Exception as error:
+        if abort_on_daily_quota and isinstance(error, DailyQuotaExceeded):
+            raise
         log.warning("Verification pass %d failed (%s)", sample_index + 1, type(error).__name__)
         return Vote(sample_index=sample_index, verdict=None)
 
 
-def verify_claim(claim: ArticleClaim | str) -> ClaimResult:
+def verify_claim(claim: ArticleClaim | str, *, abort_on_daily_quota: bool = False) -> ClaimResult:
     """Research the same claim in fresh conversations and vote on the results."""
     if isinstance(claim, ArticleClaim):
         claim_id = str(claim.claim_id)
@@ -86,12 +90,13 @@ def verify_claim(claim: ArticleClaim | str) -> ClaimResult:
             return True
 
     with ThreadPoolExecutor(max_workers=2) as executor:
-        futures = [executor.submit(_run_vote, claim_text, index, reserve_query) for index in (0, 1)]
+        futures = [executor.submit(_run_vote, claim_text, index, reserve_query,
+                                   abort_on_daily_quota=abort_on_daily_quota) for index in (0, 1)]
         votes = [future.result() for future in futures]
 
     first, second = votes
     if first.verdict is None or first.verdict != second.verdict:
-        votes.append(_run_vote(claim_text, 2, reserve_query))
+        votes.append(_run_vote(claim_text, 2, reserve_query, abort_on_daily_quota=abort_on_daily_quota))
     result = aggregate(claim_id, claim_text, votes)
     try:
         log_call("voting", "claim_voting", started, "ok", claim_id=claim_id, k=result.k,

@@ -87,3 +87,32 @@ class ClaimResult(BaseModel):
     k: Literal[2, 3]
     needs_review: bool
     review_reason: ReviewReason | None = None
+
+
+class ReportClaim(ClaimResult):
+    source_quote: str
+    span_start: int | None = None
+    span_end: int | None = None
+    citations: list[Citation]
+
+
+class VerdictCounts(BaseModel):
+    total: int
+    supported: int
+    refuted: int
+    unverifiable: int
+
+
+class ReportHighlights(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    claim_ids: list[str]
+
+
+class ArticleReport(BaseModel):
+    url: str
+    published_at: date | None = None
+    article_text: str
+    counts: VerdictCounts
+    summary: str
+    claims: list[ReportClaim]

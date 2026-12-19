@@ -68,6 +68,16 @@ def test_reader_extracts_date_and_keeps_the_text_api(monkeypatch):
     assert reader.fetch_text(url) == page.text
 
 
+@pytest.mark.parametrize("text", [
+    "Landing report\nThe spacecraft landed on January 20, 2024.",
+    "Landing report\nJanuary 20, 2024\nJanuary 29, 2024\nMission update",
+])
+def test_reader_ignores_body_dates_and_ambiguous_headers(text):
+    from app.tools.reader import _visible_publication_date
+
+    assert _visible_publication_date(text) is None
+
+
 @pytest.mark.parametrize("corroboration_fails", [False, True])
 def test_agent_scores_evidence_before_verdict(monkeypatch, corroboration_fails):
     monkeypatch.setenv("GROQ_API_KEY", "test-key")

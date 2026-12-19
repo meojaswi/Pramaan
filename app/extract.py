@@ -24,6 +24,8 @@ CONTEXT_CHARS = 500
 FUZZY_THRESHOLD = 90
 MIN_FUZZY_CHARS = 12
 _NUMBERS_AND_NEGATIONS = re.compile(r"\d+(?:[.,]\d+)*|\b(?:no|not|never|without)\b|n['’]t\b")
+_RELATIVE_PRESENT = re.compile(r"\b(?:currently|as of now|at present|right now)\b", re.IGNORECASE)
+_YEAR = re.compile(r"\b[12]\d{3}\b")
 
 
 def find_quote_span(article_text: str, source_quote: str) -> tuple[int, int] | None:
@@ -107,14 +109,17 @@ def extract_claims(article_text: str, *, published_at: date | None = None) -> Ar
         for item in extracted.claims:
             if item.kind != "fact":
                 continue
-            key = " ".join(item.text.casefold().split())
+            text = item.text
+            if published_at is not None and _RELATIVE_PRESENT.search(text) and not _YEAR.search(text):
+                text = f"{text.removesuffix('.')} (as of {publication_date})."
+            key = " ".join(text.casefold().split())
             if key in claims and claims[key].span_start is not None:
                 continue
             span = find_quote_span(section, item.source_quote)
             start, end = (offset + span[0], offset + span[1]) if span is not None else (None, None)
             claims[key] = ArticleClaim(
                 claim_id=uuid4(),
-                text=item.text,
+                text=text,
                 source_quote=article_text[start:end] if span is not None else item.source_quote,
                 span_start=start,
                 span_end=end,

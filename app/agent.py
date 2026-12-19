@@ -83,7 +83,8 @@ class Agent:
         lines = []
         for r in search(query, max_results=5):
             eid = self._add(r.url, r.title, r.content, r.published_at)
-            lines.append(f"[{eid}] {r.title}\n{r.url}\n{r.content[:300]}")
+            published = f"\nPublished: {r.published_at.isoformat()}" if r.published_at is not None else ""
+            lines.append(f"[{eid}] {r.title}\n{r.url}{published}\n{r.content[:300]}")
         return "\n\n".join(lines) or "No results."
 
     def fact_check_lookup(self, query: str) -> str:
@@ -104,7 +105,8 @@ class Agent:
         if not page:
             return "Could not read that page."
         eid = self._add(page.url, page.url, page.text, page.published_at)
-        return f"[{eid}] {page.text[:MAX_CHARS]}"
+        published = f"Published: {page.published_at.isoformat()}\n" if page.published_at is not None else ""
+        return f"[{eid}] {published}{page.text[:MAX_CHARS]}"
 
     def wikipedia_summary(self, title: str) -> str:
         url = f"https://en.wikipedia.org/api/rest_v1/page/summary/{title.replace(' ', '_')}"

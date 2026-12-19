@@ -18,6 +18,11 @@ How to check:
    "first" or "never".
 3. Compare each part with the evidence. Evidence that mentions the same names or
    topic is not enough; it must establish the relationship the claim states.
+4. For a claim about a condition at a particular date or time, match the period
+   described in the evidence to the claim. A later publication can establish
+   what happened earlier if it describes that time. A change after the claim's
+   date leaves the earlier condition unresolved. If the sources fail to establish
+   what was true during the claim's period, choose UNVERIFIABLE.
 
 Verdicts:
 

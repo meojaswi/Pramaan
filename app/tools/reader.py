@@ -1,9 +1,10 @@
 """Page reader: URL -> clean article text, or None. Never raises."""
 import io
 import logging
+import re
 import sys
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from urllib.parse import urlparse
 
 import httpx
@@ -19,6 +20,9 @@ MAX_BYTES = 5_000_000             # don't download anything bigger than 5 MB
 MAX_CHARS = 20_000                # keep LLM prompts small
 MIN_CHARS = 200                   # less than this is not a real article
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; FactCheckerBot/0.1)"}
+_PUBLISHED_LABEL = re.compile(r"^published(?: on)?(?:\s*:\s*|\s+)", re.IGNORECASE)
+_TIME_ZONE_SUFFIX = re.compile(r"\s+\([A-Z]{2,5}\)$")
+_HEADER_DATE_FORMATS = ("%Y-%m-%d", "%B %d, %Y", "%b %d, %Y", "%d %B %Y", "%d %b %Y")
 
 
 @dataclass(frozen=True)
@@ -48,6 +52,23 @@ def _pdf_text(data: bytes) -> str:
     return "\n".join(page.extract_text() or "" for page in reader.pages)
 
 
+def _visible_publication_date(text: str) -> date | None:
+    """Read a standalone date in the article header, before its body paragraphs."""
+    dates = set()
+    for line in text.lstrip().splitlines()[:6]:
+        line = line.strip()
+        if len(line) > 160:
+            break
+        value = _TIME_ZONE_SUFFIX.sub("", _PUBLISHED_LABEL.sub("", line))
+        for layout in _HEADER_DATE_FORMATS:
+            try:
+                dates.add(datetime.strptime(value, layout).date())
+            except ValueError:
+                continue
+            break
+    return next(iter(dates)) if len(dates) == 1 else None
+
+
 def fetch_page(url: str) -> Page | None:
     try:
         if urlparse(url).scheme not in ("http", "https"):
@@ -69,6 +90,8 @@ def fetch_page(url: str) -> Page | None:
                 return None
             text = doc.text
             published_at = parse_published_at(doc.date)
+            if published_at is None and text:
+                published_at = _visible_publication_date(text)
         else:
             log.info("Unsupported content type %s: %s", content_type, url)
             return None

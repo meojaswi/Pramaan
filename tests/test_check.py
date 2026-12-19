@@ -6,7 +6,8 @@ from uuid import uuid4
 
 import pytest
 
-from app.schemas import ArticleClaim, ArticleClaims, ArticleReport, Citation, ReportHighlights, Vote
+from app.schemas import (ArticleClaim, ArticleClaims, ArticleReport, Citation, ClaimCandidate, ClaimScreen,
+                         ExtractionResult, ReportHighlights, SampleVerdict, Vote)
 from app.tools.reader import Page
 
 
@@ -107,3 +108,55 @@ def test_split_keeps_vote_citations_when_summary_service_fails(check, monkeypatc
     assert report.claims[0].citations == []
     assert report.claims[0].votes[0].citations == [citation]
     assert "The payload weighed a ton” was unverifiable" in report.summary
+
+
+def test_article_verifies_current_status_against_the_visible_date(check, monkeypatch):
+    from app import agent, extract
+    from app.credibility import Corroboration
+    from app.tools import reader
+
+    release = "https://global.jaxa.jp/press/2024/01/20240120-1_e.html"
+    published = date(2024, 1, 20)
+    quote = "The solar cells are currently not generating power."
+    html = f"""<html><body><article><h1>SLIM lunar landing results</h1>
+        <p>January 20, 2024 (JST)</p><p>Japan Aerospace Exploration Agency</p>
+        <p>The team confirmed its lunar lander reached the surface and sent a signal after landing.
+        {quote} The mission team is prioritizing retrieval of the measurements collected during
+        descent and plans to publish more information after reviewing the spacecraft data.</p>
+        </article></body></html>""".encode()
+    monkeypatch.setattr(reader, "_download", lambda _url: (html, "text/html", release))
+    candidate = ClaimCandidate(kind="fact", text="SLIM's solar cells are currently not generating power.",
+                               source_quote=quote)
+    monkeypatch.setattr(extract, "ask_structured", Mock(side_effect=[
+        ExtractionResult(claims=[candidate]), ClaimScreen(excluded=[]),
+    ]))
+
+    landing_briefing = "https://global.jaxa.jp/press/2024/01/file/jaxa_doc01_20240125_e.pdf#page=18"
+    landing_evidence = "After SLIM landed on January 20, its solar cells were not producing power."
+
+    def gather(claim_text, **_options):
+        assert "as of 2024-01-20" in claim_text
+        sources = agent.Agent()
+        sources._add(landing_briefing, "Landing briefing", landing_evidence, date(2024, 1, 25))
+        sources._add("https://example.com/later", "Later status", "The lander regained power on January 28.",
+                     date(2024, 1, 29))
+        return sources
+
+    def judge(prompt, **_options):
+        assert "as of 2024-01-20" in prompt
+        assert "match the period" in prompt
+        assert "Published: 2024-01-29" in prompt
+        return SampleVerdict(verdict="SUPPORTED", reasoning="The briefing covers conditions at landing.",
+                             citations=[Citation(evidence_id="E1", url=landing_briefing, snippet=landing_evidence)])
+
+    monkeypatch.setattr(agent, "gather_evidence", gather)
+    monkeypatch.setattr(agent, "ask_structured", Mock(return_value=Corroboration(pairs=[])))
+    monkeypatch.setattr(agent, "ask_llm", judge)
+
+    report = check.check_article(release)
+
+    assert report.published_at == published
+    claim, = report.claims
+    assert claim.verdict == "SUPPORTED"
+    assert claim.source_quote == quote == report.article_text[claim.span_start:claim.span_end]
+    assert claim.citations[0].url == landing_briefing

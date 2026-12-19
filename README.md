@@ -28,7 +28,7 @@ The target design for v1:
 ## Setup
 
 You need [uv](https://docs.astral.sh/uv/), a [Groq](https://console.groq.com/) API key
-and a [Tavily](https://tavily.com/) API key. Docker runs the local SearXNG and PostgreSQL services.
+and a [Tavily](https://tavily.com/) API key. Docker runs the local infrastructure, including SearXNG, PostgreSQL, and Kafka.
 
 ```bash
 git clone https://github.com/meojaswi/Pramaan.git
@@ -74,6 +74,73 @@ Database files are stored in the `pgdata` volume. Compose services connect to
 to the database at `localhost:5432` and run `uv run alembic upgrade head`.
 If port 5432 is already in use, change `POSTGRES_HOST_PORT` and use the same
 port in your laptop's `DATABASE_URL`.
+
+### Submit and poll through the API
+
+```bash
+docker compose up -d --build api
+```
+
+Open the interactive API docs at `http://localhost:8000/docs` or submit a URL
+or image with `curl`.
+
+```bash
+curl -i -H 'Content-Type: application/json' \
+  -d '{"url":"https://example.com/news?utm_source=email"}' http://localhost:8000/articles
+curl -F 'image=@screenshot.png' http://localhost:8000/articles
+curl http://localhost:8000/articles/ARTICLE_ID
+```
+
+`POST /articles` returns HTTP 202 with the article ID, its current status, and
+a `Location` header for polling. URLs differing only by `utm_` parameters or
+the fragment share an ID, as do uploads with identical bytes. Uploads accept a
+PNG, JPEG, or WebP image up to 10 MiB.
+
+`GET /articles/{id}` returns the saved status, claims, votes, verdicts, and
+summary as they become available. Submissions start in `QUEUED` and stay there
+until a worker processes them.
+
+Set `TEST_DATABASE_URL` to a development PostgreSQL database and run
+`uv run python -m pytest tests/test_articles_api.py` to run the API tests with database
+integration. The tests create and remove their own temporary schemas.
+
+### Send submissions to Kafka
+
+```bash
+docker compose up -d --build api relay
+docker compose logs -f relay
+```
+
+Compose creates `articles`, `articles.retry`, and `articles.dlq`. The relay
+publishes pending submissions to `articles` using the article hash as the
+message key. It marks an outbox row published after Kafka acknowledges it.
+If the relay stops between acknowledgment and the database commit, it sends
+that event again with the same `event_id` when it restarts.
+
+Read the queued messages and their keys from Kafka.
+
+```bash
+docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server kafka:9092 --topic articles --from-beginning --property print.key=true
+```
+
+### Process articles with a worker
+
+Set `GROQ_API_KEY` and the credentials for your search backend in `.env`.
+
+```bash
+docker compose up -d --build api relay worker
+docker compose logs -f worker
+```
+
+Submit a URL and poll the returned article ID. It moves from `QUEUED` to
+`VERIFYING` when a worker takes a 30-minute lease. When the report, claims,
+votes, and verdicts are durable in PostgreSQL, the state becomes `DONE` and
+the worker commits the Kafka offset. A redelivery of a completed article
+uses the existing report.
+
+At this stage, a failed URL check is shown as `FAILED`. Its partition pauses
+at the uncommitted message and a worker restart can retry it. Image jobs
+remain `QUEUED` and pause their partition until image processing is available.
 
 ## Usage
 

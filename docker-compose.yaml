@@ -2,9 +2,19 @@
 # Start only what you need while building:
 #   step 2:  docker compose up -d searxng
 #   step 12: docker compose run --build --rm migrate
-#   step 14: docker compose up -d kafka kafka-init
+#   step 13: docker compose up -d --build api
+#   step 14: docker compose up -d --build api relay
+#   step 15: docker compose up -d --build api relay worker
 #   all:     docker compose up --build
 #   scale:   docker compose up -d --scale worker=2   (on Groq free tier, 1 worker per model)
+
+x-database-env: &database-env
+  DATABASE_URL: postgresql+psycopg://
+  PGHOST: postgres
+  PGPORT: "5432"
+  PGUSER: ${POSTGRES_USER}
+  PGPASSWORD: ${POSTGRES_PASSWORD}
+  PGDATABASE: ${POSTGRES_DB}
 
 x-app: &app
   build: .
@@ -43,7 +53,7 @@ services:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
       KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093,EXTERNAL://0.0.0.0:29092
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,CONTROLLER://kafka:9093,EXTERNAL://localhost:29092
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
       KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
@@ -53,6 +63,7 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
     volumes:
       - kafkadata:/var/lib/kafka/data
     healthcheck:
@@ -94,13 +105,7 @@ services:
     <<: *app
     command: ["alembic", "upgrade", "head"]
     env_file: []
-    environment:
-      DATABASE_URL: postgresql+psycopg://
-      PGHOST: postgres
-      PGPORT: "5432"
-      PGUSER: ${POSTGRES_USER}
-      PGPASSWORD: ${POSTGRES_PASSWORD}
-      PGDATABASE: ${POSTGRES_DB}
+    environment: *database-env
     depends_on:
       postgres:
         condition: service_healthy
@@ -109,6 +114,8 @@ services:
   api:                         # step 13: POST /articles, GET /articles/{id}
     <<: *app
     command: ["uvicorn", "app.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    env_file: []
+    environment: *database-env
     ports:
       - "8000:8000"
     depends_on:
@@ -123,6 +130,10 @@ services:
   relay:                       # step 14: outbox -> Kafka
     <<: *app
     command: ["python", "-m", "app.relay"]
+    env_file: []
+    environment:
+      <<: *database-env
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -132,6 +143,10 @@ services:
   worker:                      # step 15: one article at a time
     <<: *app
     command: ["python", "-m", "app.worker"]
+    environment:
+      <<: *database-env
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      SEARXNG_URL: http://searxng:8080
     depends_on:
       migrate:
         condition: service_completed_successfully

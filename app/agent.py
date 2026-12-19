@@ -13,6 +13,7 @@ from groq import APIError, Groq
 from app.calllog import log_call
 from app.config import settings
 from app.credibility import Corroboration, publisher_group, score_evidence
+from app.passages import relevant_text
 from app.retry import DailyQuotaExceeded, RetriesExhausted, with_backoff
 from app.schemas import Evidence, SampleVerdict
 from app.tools.fact_check import search_fact_checks
@@ -45,7 +46,7 @@ TOOLS = [
         "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}},
     {"type": "function", "function": {
         "name": "read_page",
-        "description": "Read the main text of a URL from an earlier search result.",
+        "description": "Read the passages of a URL from an earlier search result that are most relevant to the claim.",
         "parameters": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}}},
     {"type": "function", "function": {
         "name": "wikipedia_summary",
@@ -55,18 +56,25 @@ TOOLS = [
 
 
 class Agent:
-    def __init__(self, *, reserve_query: Callable[[str], bool] | None = None) -> None:
+    def __init__(self, claim: str | None = None, *,
+                 reserve_query: Callable[[str], bool] | None = None) -> None:
+        self.claim = claim                            # None: keep the start of each page, no retrieval
         self.evidence: list[Evidence] = []
+        self.passage_urls: set[str] = set()           # evidence holding passages picked from the full page
         self.trace: list[str] = []
         self.reserve_query = reserve_query
 
-    def _add(self, url: str, title: str, text: str, published_at: date | None = None) -> str:
+    def _add(self, url: str, title: str, text: str, published_at: date | None = None,
+             *, passages: bool = False) -> str:
         """Store text as evidence (one item per URL) and return its id."""
         text = text[:MAX_CHARS]
         for e in self.evidence:
             if e.url == url:
-                if len(text) > len(e.text):
-                    e.text = text                     # page read later: keep the longer text
+                # passages beat a search snippet even when shorter; otherwise keep the longer text
+                if passages or (url not in self.passage_urls and len(text) > len(e.text)):
+                    e.text = text
+                    if passages:
+                        self.passage_urls.add(url)
                     e.published_at = published_at or e.published_at
                 elif e.published_at is None:
                     e.published_at = published_at
@@ -75,6 +83,8 @@ class Agent:
             return "not stored, evidence limit reached"
         eid = f"E{len(self.evidence) + 1}"
         self.evidence.append(Evidence(id=eid, url=url, title=title, text=text, published_at=published_at))
+        if passages:
+            self.passage_urls.add(url)
         return eid
 
     def web_search(self, query: str, **_extra: object) -> str:
@@ -104,9 +114,13 @@ class Agent:
         page = fetch_page(url)
         if not page:
             return "Could not read that page."
-        eid = self._add(page.url, page.url, page.text, page.published_at)
+        if self.claim is None:
+            text = page.text[:MAX_CHARS]
+        else:
+            text = relevant_text(self.claim, page.text, MAX_CHARS)
+        eid = self._add(page.url, page.url, text, page.published_at, passages=self.claim is not None)
         published = f"Published: {page.published_at.isoformat()}\n" if page.published_at is not None else ""
-        return f"[{eid}] {published}{page.text[:MAX_CHARS]}"
+        return f"[{eid}] {published}{text}"
 
     def wikipedia_summary(self, title: str) -> str:
         url = f"https://en.wikipedia.org/api/rest_v1/page/summary/{title.replace(' ', '_')}"
@@ -135,8 +149,9 @@ class Agent:
 
 
 def gather_evidence(claim: str, *, sample_index: int | None = None,
-                    reserve_query: Callable[[str], bool] | None = None) -> Agent:
-    agent = Agent(reserve_query=reserve_query)
+                    reserve_query: Callable[[str], bool] | None = None,
+                    passage_retrieval: bool = True) -> Agent:
+    agent = Agent(claim if passage_retrieval else None, reserve_query=reserve_query)
     research_input = f"Claim: {claim}"
     if sample_index is not None:
         research_input += f"\n\nResearch direction: {RESEARCH_DIRECTIONS[sample_index]}"
@@ -174,8 +189,10 @@ def gather_evidence(claim: str, *, sample_index: int | None = None,
 
 
 def agent_verify(claim: str, *, sample_index: int | None = None,
-                 reserve_query: Callable[[str], bool] | None = None) -> tuple[SampleVerdict, Agent]:
-    agent = gather_evidence(claim, sample_index=sample_index, reserve_query=reserve_query)
+                 reserve_query: Callable[[str], bool] | None = None,
+                 passage_retrieval: bool = True) -> tuple[SampleVerdict, Agent]:
+    agent = gather_evidence(claim, sample_index=sample_index, reserve_query=reserve_query,
+                            passage_retrieval=passage_retrieval)
     pairs = []
     publishers = {publisher_group(item.url) for item in agent.evidence if item.text.strip()} - {""}
     if len(publishers) >= 2:

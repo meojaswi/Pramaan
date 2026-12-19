@@ -6,6 +6,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from threading import Lock
 from uuid import uuid4
 
@@ -90,7 +91,7 @@ def verify_claim(claim: ArticleClaim | str, *, abort_on_daily_quota: bool = Fals
             return True
 
     with ThreadPoolExecutor(max_workers=2) as executor:
-        futures = [executor.submit(_run_vote, claim_text, index, reserve_query,
+        futures = [executor.submit(copy_context().run, _run_vote, claim_text, index, reserve_query,
                                    abort_on_daily_quota=abort_on_daily_quota) for index in (0, 1)]
         votes = [future.result() for future in futures]
 

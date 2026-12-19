@@ -19,6 +19,7 @@ The target design for v1:
 - Web search with two backends: Tavily and SearXNG
 - Optional Google Fact Check lookup for finding published claim reviews
 - Page reader for HTML and PDF pages
+- Semantic passage retrieval: the agent sees the parts of a page closest to the claim
 - Single-pass claim verifier with structured output
 - Citation check: a `SUPPORTED` or `REFUTED` verdict without a quote found in the
   evidence is downgraded to `UNVERIFIABLE`
@@ -206,6 +207,29 @@ Repeat `--system` to compare it with `llm_only` and `verifier_new_prompt` on
 the same claims. The full-agent results are saved to `eval_results/full_agent.jsonl`.
 The benchmark pauses at Groq's daily quota and resumes with the same command.
 
+Compare one agent pass with and without passage retrieval on the same claims. The
+table includes the mean tokens per claim.
+
+```bash
+uv run python -m app.eval.run_eval 50 --system agent_page_start --system agent_passages
+```
+
+## Passage retrieval
+
+When the agent reads a page, [app/passages.py](app/passages.py) splits it into
+overlapping chunks of up to 480 characters and embeds them on the CPU with
+`BAAI/bge-small-en-v1.5`. The three chunks with the highest cosine similarity to
+the claim become the evidence, minus any that score more than 0.08 below the best.
+If no chunk reaches 0.5, or the model cannot be loaded, the agent gets the first
+1,500 characters of the page. Embeddings are cached in memory for recent pages.
+
+The model (about 130 MB) is downloaded on first use. The Docker image includes it.
+See which passages are picked for a claim:
+
+```bash
+uv run python -m app.passages "Duff McKagan was born on a plane." https://en.wikipedia.org/wiki/Duff_McKagan
+```
+
 ## Source credibility
 
 The research agent scores each evidence item from 0 to 1. The score combines a
@@ -240,6 +264,7 @@ favour the no-search baseline.
 | Search, page reader, single-pass verifier, retries | Done |
 | Baseline and evaluation harness | In progress |
 | Handwritten agent loop with web search, page reading, Wikipedia, and optional Google Fact Check lookup | Done |
+| Semantic passage retrieval | Built, evaluation in progress |
 | Source credibility scoring for agent evidence | Done |
 | Claim extraction with quote highlights | Done |
 | Voting with early stopping | Done |

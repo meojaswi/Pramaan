@@ -20,9 +20,11 @@ dependencies = [
     "python-multipart>=0.0.26",
     "rapidfuzz>=3.14.6",
     "scikit-learn>=1.9.1",
+    "sentence-transformers>=6.3.0",
     "sqlalchemy>=2.0",
     "starlette>=1.10",
     "tavily-python>=0.8.5",
+    "torch>=2.16.0",
     "trafilatura>=2.4.0",
     "uvicorn>=0.35",
 ]
@@ -36,3 +38,12 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = ["pytest>=8.4"]
+
+# Linux wheels on PyPI bundle CUDA; embeddings run on CPU, so keep the Docker image small.
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

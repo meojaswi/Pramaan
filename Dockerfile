@@ -18,6 +18,10 @@ ENV UV_COMPILE_BYTECODE=1 \
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-install-project --no-dev
 
+# Embedding model for passage retrieval, so the worker starts without downloading it
+ENV HF_HOME=/opt/huggingface
+RUN .venv/bin/python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('BAAI/bge-small-en-v1.5')"
+
 # Then the code
 COPY . .
 RUN uv sync --frozen --no-dev
